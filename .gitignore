@@ -1,0 +1,7 @@
+/target/
+/data/
+*.log
+config.local.json
+*.p12
+*.pem
+.vscode/

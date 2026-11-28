@@ -1,0 +1,8 @@
+# Apache: only auth.php is reachable, never the configuration.
+Options -Indexes
+<Files "config.inc.php">
+    Require all denied
+</Files>
+<FilesMatch "^(?!auth\.php$).*$">
+    Require all denied
+</FilesMatch>

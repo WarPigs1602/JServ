@@ -1,0 +1,14 @@
+net.midiandmore.jserv.InfoServiceFactory
+net.midiandmore.jserv.EchoServiceFactory
+net.midiandmore.jserv.ChanServServiceFactory
+net.midiandmore.jserv.SaslServiceFactory
+net.midiandmore.jserv.HostServServiceFactory
+net.midiandmore.jserv.SpamScanServiceFactory
+net.midiandmore.jserv.RequestServiceFactory
+net.midiandmore.jserv.OperServServiceFactory
+net.midiandmore.jserv.HelpServServiceFactory
+net.midiandmore.jserv.ChanFixServiceFactory
+net.midiandmore.jserv.NickHistoryServiceFactory
+net.midiandmore.jserv.SearchServiceFactory
+net.midiandmore.jserv.TrustServiceFactory
+net.midiandmore.jserv.A4StatsServiceFactory

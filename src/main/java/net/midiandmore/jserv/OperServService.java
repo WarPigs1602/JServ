@@ -19,6 +19,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
@@ -40,32 +41,34 @@ final class OperServService implements P10Service {
     private static final int RELAY = 0x200;
     private static final int ALL_USER_FLAGS = STAFF | TRUST | OPER | SEC | DEVELOPER | RELAY;
 
-    private static final int NO_ANYONE = 0;
-    private static final int NO_OPERED = OPERED;
-    private static final int NO_OPER = OPERED | OPER | ACCOUNT;
-    private static final int NO_DEVELOPER = OPERED | DEVELOPER | ACCOUNT;
+    static final int NO_ANYONE = 0;
+    static final int NO_OPERED = OPERED;
+    static final int NO_OPER = OPERED | OPER | ACCOUNT;
+    static final int NO_DEVELOPER = OPERED | DEVELOPER | ACCOUNT;
+    static final int NO_STAFF = OPERED | STAFF | ACCOUNT;
+    static final int NO_RELAY = RELAY | ACCOUNT;
 
-    private static final int NL_MANAGEMENT = 0x0001;
-    private static final int NL_TRUSTS = 0x0002;
-    private static final int NL_KICKKILLS = 0x0004;
-    private static final int NL_MISC = 0x0008;
-    private static final int NL_GLINES = 0x0010;
-    private static final int NL_HITS = 0x0020;
-    private static final int NL_CLONING = 0x0040;
-    private static final int NL_CLEARCHAN = 0x0080;
-    private static final int NL_FAKEUSERS = 0x0100;
-    private static final int NL_BROADCASTS = 0x0200;
-    private static final int NL_OPERATIONS = 0x0400;
-    private static final int NL_OPERING = 0x0800;
-    private static final int NL_NOTICES = 0x1000;
-    private static final int NL_ALL_COMMANDS = 0x2000;
-    private static final int NL_GLINES_AUTO = 0x4000;
-    private static final int NL_CLEANUP = 0x8000;
-    private static final int NL_ALL = NL_MANAGEMENT | NL_TRUSTS | NL_KICKKILLS | NL_MISC | NL_GLINES
+    static final int NL_MANAGEMENT = 0x0001;
+    static final int NL_TRUSTS = 0x0002;
+    static final int NL_KICKKILLS = 0x0004;
+    static final int NL_MISC = 0x0008;
+    static final int NL_GLINES = 0x0010;
+    static final int NL_HITS = 0x0020;
+    static final int NL_CLONING = 0x0040;
+    static final int NL_CLEARCHAN = 0x0080;
+    static final int NL_FAKEUSERS = 0x0100;
+    static final int NL_BROADCASTS = 0x0200;
+    static final int NL_OPERATIONS = 0x0400;
+    static final int NL_OPERING = 0x0800;
+    static final int NL_NOTICES = 0x1000;
+    static final int NL_ALL_COMMANDS = 0x2000;
+    static final int NL_GLINES_AUTO = 0x4000;
+    static final int NL_CLEANUP = 0x8000;
+    static final int NL_ALL = NL_MANAGEMENT | NL_TRUSTS | NL_KICKKILLS | NL_MISC | NL_GLINES
             | NL_GLINES_AUTO | NL_HITS | NL_CLONING | NL_CLEARCHAN | NL_FAKEUSERS | NL_BROADCASTS
             | NL_OPERATIONS | NL_OPERING | NL_ALL_COMMANDS | NL_CLEANUP;
-    private static final int NL_OPER_FLAGS = NL_ALL & ~NL_ALL_COMMANDS;
-    private static final int NL_DEFAULT = NL_NOTICES;
+    static final int NL_OPER_FLAGS = NL_ALL & ~NL_ALL_COMMANDS;
+    static final int NL_DEFAULT = NL_NOTICES;
     private static final int FIRST_USER_FLAGS = DEVELOPER | OPER | STAFF;
 
     private static final String USER_FLAG_CHARS = "otsSdY";
@@ -94,8 +97,16 @@ final class OperServService implements P10Service {
     private final Map<String, OperUser> users = new ConcurrentHashMap<>();
     private final Map<String, Command> commands = new LinkedHashMap<>();
     private final long startedAt = Instant.now().getEpochSecond();
+    private final List<OperServModule> modules = new ArrayList<>();
+    private final Map<String, OperServModule> moduleCommands = new LinkedHashMap<>();
+    private final List<ApiFunction> backendApiFunctions = new ArrayList<>();
+    private final OperServModule.Host host = new ModuleHost();
 
     OperServService(Database database) {
+        this(database, Map.of());
+    }
+
+    OperServService(Database database, Map<String, String> options) {
         this.database = database;
         this.glines = GlineStore.shared(database);
         this.jupes = new JupeStore(database);
@@ -117,7 +128,7 @@ final class OperServService implements P10Service {
         register("whois", NO_OPERED, 1, "Usage: whois <nickname|#account>\nDisplays information about the specified nickname or account.");
         register("listusers", NO_OPERED | ACCOUNT, 2, "Syntax: LISTUSERS\nLists all accounts.");
         register("channel", NO_OPER, 1, "Usage: channel <#channel>\nDisplays channel information.");
-        register("showcommands", ACCOUNT, 0, "Usage: showcommands\nShows all registered commands.");
+        register("showcommands", NO_ANYONE, 0, "Usage: showcommands\nShows all registered commands.");
         register("help", NO_ANYONE, 1, "Usage: HELP [command]\nShows the command list or detailed help for a command.");
         register("kill", NO_OPER, 2, "Usage: kill <nick> ?reason?\nKill specified user with given reason (or 'Killed').");
         register("kick", NO_OPER, 3, "Usage: kick <channel> <user> ?reason?\nKick a user from the given channel, with given reason (or 'Kicked').");
@@ -161,6 +172,162 @@ final class OperServService implements P10Service {
                 + "  +a: Automated cleanup notices\n  +n: Sends notices instead of privmsgs\n"
                 + "  +A: Every single command sent to the service (spammy)");
         register("deluser", NO_OPERED | ACCOUNT, 2, "Syntax: DELUSER <nickname|#account>\nDeletes the specified user.");
+        register("trustgline", NO_OPER, 5, "Usage: trustgline ?flags? <#id|name> <user> <duration> <reason>\nSets a gline on the specified username for each host in the specified trust group. The username may contain wildcards.\nFlags can be one or more of:\n-f - bypass sanity checks\n-l - bypass hit limits\n-S - simulate who the glines would hit");
+        register("trustungline", NO_OPER, 2, "Usage: trustungline <#id|name> <user>\nRemoves a gline that was previously set with trustgline.");
+        register("loadglines", NO_DEVELOPER, 0, "Usage: loadglines\nForce load of glines.");
+        register("saveglines", NO_DEVELOPER, 0, "Usage: saveglines\nForce save of glines.");
+        registerModule(new RegexGlineModule(database, options));
+        registerModule(new NickWatchModule());
+        registerModule(new SplitListModule());
+        registerModule(new FakeUsersModule(database));
+        registerModule(new PatrolModule());
+        registerModule(new RblModule(options));
+        registerModule(new NetworkStatsModule(database));
+        registerModule(new ChanStatsModule(database));
+        registerModule(new WhowasModule(options));
+        registerModule(new FunModule());
+    }
+
+    private void registerModule(OperServModule module) {
+        modules.add(module);
+        for (OperServModule.Spec spec : module.commands()) {
+            register(spec.name(), spec.level(), spec.maxParams(), spec.help());
+            moduleCommands.put(spec.name(), module);
+        }
+    }
+
+    void registerCommandService(String serviceNick, P10Service service, Map<String, String> routes) {
+        if (routes.isEmpty()) {
+            return;
+        }
+        for (String command : routes.keySet()) {
+            if (commands.containsKey(command.toLowerCase(Locale.ROOT))) {
+                throw new IllegalArgumentException(
+                        "OperServ command conflict while moving " + serviceNick + ": " + command);
+            }
+        }
+        backendApiFunctions.addAll(service.apiFunctions());
+        registerModule(new ForwardedServiceCommands(service, routes));
+    }
+
+    private final class ForwardedServiceCommands implements OperServModule {
+        private final P10Service service;
+        private final Map<String, String> routes;
+        private final List<Spec> specs;
+
+        private ForwardedServiceCommands(P10Service service, Map<String, String> routes) {
+            this.service = service;
+            this.routes = Map.copyOf(routes);
+            this.specs = this.routes.keySet().stream()
+                    .map(command -> new Spec(command, NO_ANYONE, 255,
+                            "Usage: " + command.toUpperCase(Locale.ROOT) + " [arguments]"))
+                    .toList();
+        }
+
+        @Override
+        public List<Spec> commands() {
+            return specs;
+        }
+
+        @Override
+        public boolean execute(Host host, ServiceContext context, P10User actor, Spec command, String[] args) {
+            String originalCommand = routes.get(command.name());
+            String message = originalCommand + (args.length == 0 ? "" : " " + String.join(" ", args));
+            service.onMessage(context, actor.numeric(), actor.nick(), message);
+            return true;
+        }
+
+        @Override
+        public void onNetworkEvent(Host host, ServiceContext context, P10Event event) {
+            service.onNetworkEvent(context, event);
+        }
+
+        @Override
+        public void onTimer(Host host, ServiceContext context) {
+            service.onTimer(context);
+        }
+
+        @Override
+        public void close() {
+            service.close();
+        }
+    }
+
+    @Override
+    public List<ApiFunction> apiFunctions() {
+        return List.copyOf(backendApiFunctions);
+    }
+
+    @Override
+    public void onTimer(ServiceContext context) {
+        for (OperServModule module : modules) {
+            try {
+                module.onTimer(host, context);
+            } catch (RuntimeException ex) {
+                LOG.log(Level.WARNING, "OperServ module " + module.getClass().getSimpleName()
+                        + " failed during a timer callback", ex);
+            }
+        }
+    }
+
+    @Override
+    public void close() {
+        for (OperServModule module : modules) {
+            try {
+                module.close();
+            } catch (RuntimeException ex) {
+                LOG.log(Level.WARNING, "OperServ module " + module.getClass().getSimpleName()
+                        + " failed to shut down", ex);
+            }
+        }
+    }
+
+    /** Gives the modules access to the OperServ output, notice levels and G-Line state. */
+    private final class ModuleHost implements OperServModule.Host {
+        @Override
+        public void tell(ServiceContext context, P10User user, String text) {
+            OperServService.this.tell(context, user, text);
+        }
+
+        @Override
+        public void wall(ServiceContext context, int level, int noticeLevel, String text) {
+            OperServService.this.wall(context, level, noticeLevel, text);
+        }
+
+        @Override
+        public boolean usage(ServiceContext context, P10User user, OperServModule.Spec command) {
+            tell(context, user, command.help().split("\n")[0]);
+            return false;
+        }
+
+        @Override
+        public GlineStore glines() {
+            return glines;
+        }
+
+        @Override
+        public void applyGline(ServiceContext context, GlineStore.Gline gline) {
+            GlineStore.Gline before = glines.find(gline.mask());
+            glines.put(gline);
+            propagate(context, gline);
+            glines.commit("auto G-Line", List.of(gline), java.util.Collections.singletonList(before), 0, 0,
+                    Instant.now().getEpochSecond());
+        }
+
+        @Override
+        public boolean isService(ServiceContext context, P10User user) {
+            return OperServService.isService(context, user);
+        }
+
+        @Override
+        public String describe(P10User user) {
+            return new User(user).describe();
+        }
+
+        @Override
+        public String formatTime(long seconds) {
+            return OperServService.formatTime(seconds);
+        }
     }
 
     private void register(String name, int level, int maxParams, String help) {
@@ -169,6 +336,14 @@ final class OperServService implements P10Service {
 
     @Override
     public void onNetworkEvent(ServiceContext context, P10Event event) {
+        for (OperServModule module : modules) {
+            try {
+                module.onNetworkEvent(host, context, event);
+            } catch (RuntimeException ex) {
+                LOG.log(Level.WARNING, "OperServ module " + module.getClass().getSimpleName()
+                        + " failed to handle a network event", ex);
+            }
+        }
         if (event instanceof P10Event.ServerJupeReceived jupe) {
             long now = Instant.now().getEpochSecond();
             if (validJupeServer(jupe.server()) && validJupeReason(jupe.reason())
@@ -216,6 +391,11 @@ final class OperServService implements P10Service {
             return;
         }
         String[] args = split(head.length > 1 ? head[1] : "", command.maxParams());
+        OperServModule module = moduleCommands.get(command.name());
+        if (module != null) {
+            module.execute(host, context, user, moduleSpec(command), args);
+            return;
+        }
         boolean ok = switch (command.name()) {
             case "status" -> status(context, user, args);
             case "whois" -> whois(context, user, args);
@@ -256,11 +436,19 @@ final class OperServService implements P10Service {
             case "userflags" -> userFlags(context, user, args);
             case "noticeflags" -> noticeFlags(context, user, args);
             case "deluser" -> delUser(context, user, args);
+            case "trustgline" -> trustGline(context, user, args);
+            case "trustungline" -> trustUngline(context, user, args);
+            case "loadglines" -> loadGlines(context, user);
+            case "saveglines" -> saveGlines(context, user);
             default -> false;
         };
         if (!ok && isUsageError(command, args)) {
             usage(context, user, command);
         }
+    }
+
+    private static OperServModule.Spec moduleSpec(Command command) {
+        return new OperServModule.Spec(command.name(), command.level(), command.maxParams(), command.help());
     }
 
     private static boolean isUsageError(Command command, String[] args) {
@@ -271,6 +459,7 @@ final class OperServService implements P10Service {
             case "kick" -> args.length < 2;
             case "compare" -> args.length < 2;
             case "addjupe" -> args.length < 3;
+            case "trustungline" -> args.length < 2;
             default -> false;
         };
     }
@@ -360,6 +549,11 @@ final class OperServService implements P10Service {
             }
         }
         tell(context, actor, "Channels  : " + (channels.isEmpty() ? "(none)" : String.join(" ", channels)));
+        for (OperServModule module : modules) {
+            for (String line : module.whoisLines(found)) {
+                tell(context, actor, line);
+            }
+        }
         if (!found.accountName().isBlank()) {
             tell(context, actor, "Account   : " + found.accountName());
             OperUser operUser = users.get(key(found.accountName()));
@@ -1194,6 +1388,106 @@ final class OperServService implements P10Service {
     private boolean cleanupGlines(ServiceContext context, P10User actor) {
         int count = glines.removeOlder(Instant.now().getEpochSecond(), true);
         wall(context, NO_OPER, NL_GLINES, new User(actor).describe() + " CLEANUPGLINES'd " + count + " G-Lines.");
+        tell(context, actor, "Done.");
+        return true;
+    }
+
+    private boolean loadGlines(ServiceContext context, P10User actor) {
+        glines.reload();
+        tell(context, actor, "Loaded " + glines.all().size() + " G-Lines.");
+        return true;
+    }
+
+    private boolean saveGlines(ServiceContext context, P10User actor) {
+        glines.saveAll();
+        tell(context, actor, "Saved " + glines.all().size() + " G-Lines.");
+        return true;
+    }
+
+    /** Returns the IPv4 trust hosts of a group formatted for a G-Line mask, or null after telling the actor. */
+    private List<String> trustGroupAddresses(ServiceContext context, P10User actor, String selector,
+            String user) {
+        TrustStore store = new TrustStore(database);
+        TrustStore.Group group = store.group(selector).orElse(null);
+        if (group == null) {
+            tell(context, actor, "Invalid trust group specified.");
+            return null;
+        }
+        if ((group.flags() & TrustStore.RELIABLE_USERNAME) == 0) {
+            tell(context, actor, "Sorry, that trust group does not have the \"reliable username\" flag.");
+            return null;
+        }
+        List<String> masks = new ArrayList<>();
+        for (TrustStore.Host trustHost : store.hosts()) {
+            if (trustHost.groupId() != group.id()) {
+                continue;
+            }
+            TrustCidr cidr = trustHost.cidr();
+            if (cidr.network().length != 4) {
+                continue;
+            }
+            masks.add("*!" + user + "@" + (cidr.prefixLength() == 32 ? cidr.address() : cidr.display()));
+        }
+        if (masks.isEmpty()) {
+            tell(context, actor, "That trust group has no IPv4 hosts.");
+            return null;
+        }
+        return masks;
+    }
+
+    private boolean trustGline(ServiceContext context, P10User actor, String[] args) {
+        GlineFlags flags = glineFlags(context, actor, args, false);
+        if (flags == null) {
+            return false;
+        }
+        int o = flags.offset();
+        if (args.length < 4 + o) {
+            return usage(context, actor, commands.get("trustgline"));
+        }
+        long duration = glineDuration(context, actor, args[o + 2]);
+        if (duration <= 0) {
+            return false;
+        }
+        List<String> masks = trustGroupAddresses(context, actor, args[o], args[o + 1]);
+        if (masks == null) {
+            return false;
+        }
+        long now = Instant.now().getEpochSecond();
+        String reason = joinFrom(args, o + 3);
+        List<GlineStore.Gline> batch = new ArrayList<>();
+        for (String mask : masks) {
+            if (GlineStore.normalize(mask) == null) {
+                tell(context, actor, "Invalid G-Line mask: " + mask);
+                return false;
+            }
+            batch.add(new GlineStore.Gline(mask, creator(actor), reason, now + duration, now, true));
+        }
+        return submit(context, actor, "TRUSTGLINE'd user '" + args[o + 1] + "' on trust group '" + args[o]
+                + "' for " + RequestService.duration(duration) + " with reason '" + reason + "'",
+                batch, flags) > 0;
+    }
+
+    private boolean trustUngline(ServiceContext context, P10User actor, String[] args) {
+        if (args.length < 2) {
+            return false;
+        }
+        List<String> masks = trustGroupAddresses(context, actor, args[0], args[1]);
+        if (masks == null) {
+            return false;
+        }
+        int count = 0;
+        for (String mask : masks) {
+            GlineStore.Gline gline = glines.find(mask);
+            if (gline != null && gline.active()) {
+                GlineStore.Gline off = new GlineStore.Gline(gline.mask(), gline.creator(), gline.reason(),
+                        gline.expire(), Instant.now().getEpochSecond(), false);
+                glines.put(off);
+                propagate(context, off, "-");
+                count++;
+            }
+        }
+        wall(context, NO_OPER, NL_GLINES, new User(actor).describe() + " TRUSTUNGLINE'd user '" + args[1]
+                + "' on trust group '" + args[0] + "' (" + count + " G-Lines deactivated)");
         tell(context, actor, "Done.");
         return true;
     }

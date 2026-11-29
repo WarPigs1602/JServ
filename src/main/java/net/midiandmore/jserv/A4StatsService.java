@@ -14,6 +14,7 @@ final class A4StatsService implements P10Service {
     private static final long RELATION_WINDOW_SECONDS = 120;
     private static final int RELATION_WINDOW_MESSAGES = 10;
     private static final int MAX_TOP = 20;
+    private static final java.util.Set<String> OPERATOR_COMMANDS = java.util.Set.of("ADDCHAN", "DELCHAN", "PRIVACY");
     private static final List<ServiceCommandHelp.Command> COMMANDS = List.of(
             new ServiceCommandHelp.Command("ADDCHAN", "ADDCHAN <#channel> [privacy]",
                     "Enable channel statistics; privacy is 0 public, 1 channel presence, or 2 authenticated accounts."),
@@ -74,16 +75,17 @@ final class A4StatsService implements P10Service {
             context.reply(sourceNumeric, "Use HELP to list available commands.");
             return;
         }
+        List<ServiceCommandHelp.Command> available = availableCommands(requester);
         switch (parts[0].toUpperCase(Locale.ROOT)) {
             case "HELP" -> {
                 if (parts.length == 2) {
-                    ServiceCommandHelp.help(context, sourceNumeric, "A4Stats", COMMANDS, parts[1]);
+                    ServiceCommandHelp.help(context, sourceNumeric, "A4Stats", available, parts[1]);
                 } else {
-                    ServiceCommandHelp.showCommands(context, sourceNumeric, "A4Stats", COMMANDS);
+                    ServiceCommandHelp.showCommands(context, sourceNumeric, "A4Stats", available);
                 }
             }
             case "SHOWCOMMANDS" -> ServiceCommandHelp.showCommands(
-                    context, sourceNumeric, "A4Stats", COMMANDS);
+                    context, sourceNumeric, "A4Stats", available);
             case "HOURS" -> showHours(context, requester, parts);
             case "ADDCHAN" -> addChannel(context, requester, parts);
             case "DELCHAN" -> deleteChannel(context, requester, parts);
@@ -96,6 +98,15 @@ final class A4StatsService implements P10Service {
             case "KICKS" -> showKicks(context, requester, parts);
             default -> context.reply(sourceNumeric, "Unknown command. Try HELP.");
         }
+    }
+
+    private static List<ServiceCommandHelp.Command> availableCommands(P10User requester) {
+        if (isOperator(requester)) {
+            return COMMANDS;
+        }
+        return COMMANDS.stream()
+                .filter(command -> !OPERATOR_COMMANDS.contains(command.name()))
+                .toList();
     }
 
     @Override

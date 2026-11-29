@@ -100,6 +100,51 @@ final class GlineStore {
         return mask.toLowerCase(Locale.ROOT);
     }
 
+    /** Replaces the in-memory G-Lines with the stored ones. */
+    synchronized void reload() {
+        try (Connection connection = database.open(); Statement statement = connection.createStatement();
+             ResultSet rows = statement.executeQuery(
+                     "SELECT mask, creator, reason, expire, lastmod, active FROM jserv_operserv_glines")) {
+            glines.clear();
+            while (rows.next()) {
+                Gline gline = new Gline(rows.getString(1), rows.getString(2), rows.getString(3),
+                        rows.getLong(4), rows.getLong(5), rows.getInt(6) != 0);
+                glines.put(key(gline.mask()), gline);
+            }
+        } catch (SQLException ex) {
+            throw new IllegalStateException("Unable to load G-Lines", ex);
+        }
+    }
+
+    /** Rewrites the stored G-Lines from the in-memory state. */
+    synchronized void saveAll() {
+        try (Connection connection = database.open()) {
+            connection.setAutoCommit(false);
+            try (Statement delete = connection.createStatement();
+                 PreparedStatement insert = connection.prepareStatement(
+                         "INSERT INTO jserv_operserv_glines (mask_key, mask, creator, reason, expire, lastmod, "
+                                 + "active) VALUES (?, ?, ?, ?, ?, ?, ?)")) {
+                delete.executeUpdate("DELETE FROM jserv_operserv_glines");
+                for (Gline gline : glines.values()) {
+                    insert.setString(1, key(gline.mask()));
+                    insert.setString(2, gline.mask());
+                    insert.setString(3, gline.creator());
+                    insert.setString(4, gline.reason());
+                    insert.setLong(5, gline.expire());
+                    insert.setLong(6, gline.lastmod());
+                    insert.setInt(7, gline.active() ? 1 : 0);
+                    insert.executeUpdate();
+                }
+                connection.commit();
+            } catch (SQLException ex) {
+                connection.rollback();
+                throw ex;
+            }
+        } catch (SQLException ex) {
+            throw new IllegalStateException("Unable to save G-Lines", ex);
+        }
+    }
+
     synchronized Gline find(String mask) {
         return glines.get(key(mask));
     }

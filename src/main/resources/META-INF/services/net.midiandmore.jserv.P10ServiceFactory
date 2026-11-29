@@ -12,3 +12,5 @@ net.midiandmore.jserv.NickHistoryServiceFactory
 net.midiandmore.jserv.SearchServiceFactory
 net.midiandmore.jserv.TrustServiceFactory
 net.midiandmore.jserv.A4StatsServiceFactory
+net.midiandmore.jserv.ProxyScanServiceFactory
+net.midiandmore.jserv.TrojanScanServiceFactory

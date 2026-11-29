@@ -52,6 +52,7 @@ final class TrustService implements P10Service {
     private boolean enforcePolicyAuth;
     private boolean enforcePolicyIrc;
     private P10NetworkState networkState;
+    private String localServer = "";
     private long nextCleanupAt = now() + 24 * 3600;
 
     TrustService(Database database, Map<String, String> options) {
@@ -95,6 +96,7 @@ final class TrustService implements P10Service {
     public synchronized void onMessage(
             ServiceContext context, String sourceNumeric, String sourceNick, String message) {
         networkState = context.networkState();
+        localServer = context.serverNumeric();
         P10User actor = networkState.userByNumeric(sourceNumeric).orElse(null);
         if (actor == null) {
             return;
@@ -116,14 +118,15 @@ final class TrustService implements P10Service {
         }
         switch (command) {
             case "HELP" -> {
+                List<ServiceCommandHelp.Command> available = availableCommands(actor);
                 if (parts.length == 2) {
-                    ServiceCommandHelp.help(context, sourceNumeric, "TrustServ", COMMANDS, parts[1]);
+                    ServiceCommandHelp.help(context, sourceNumeric, "TrustServ", available, parts[1]);
                 } else {
-                    ServiceCommandHelp.showCommands(context, sourceNumeric, "TrustServ", COMMANDS);
+                    ServiceCommandHelp.showCommands(context, sourceNumeric, "TrustServ", available);
                 }
             }
             case "SHOWCOMMANDS" -> ServiceCommandHelp.showCommands(
-                    context, sourceNumeric, "TrustServ", COMMANDS);
+                    context, sourceNumeric, "TrustServ", availableCommands(actor));
             case "TRUSTGROUPADD" -> addGroup(context, actor, parts);
             case "TRUSTGROUPDEL" -> deleteGroup(context, actor, parts);
             case "TRUSTGROUPMODIFY" -> modifyGroup(context, actor, parts);
@@ -149,10 +152,11 @@ final class TrustService implements P10Service {
     @Override
     public synchronized void onNetworkEvent(ServiceContext context, P10Event event) {
         networkState = context.networkState();
+        localServer = context.serverNumeric();
         if (event instanceof P10Event.UserIntroduced introduced) {
             P10User user = introduced.user();
             recordUse(context, user);
-            if (enforcePolicyIrc && !user.ipAddress().isBlank()) {
+            if (enforcePolicyIrc && !user.ipAddress().isBlank() && !isServiceServer(user.serverNumeric())) {
                 TrustPolicyServer.CheckResult result = checkPolicy(user.ident(), user.ipAddress(), false);
                 if (!result.allowed() && result.failure() != TrustPolicyServer.Failure.GROUP_COUNT
                         && !result.message().isBlank()) {
@@ -894,6 +898,7 @@ final class TrustService implements P10Service {
         List<P10User> users = networkState == null ? List.of() : networkState.users();
         int groupCount = (int) matchedUsers(group.id(), users, trustHosts).size();
         long hostCount = users.stream()
+                .filter(candidate -> !isServiceServer(candidate.serverNumeric()))
                 .filter(candidate -> store.match(candidate.ipAddress(), trustHosts)
                         .map(matched -> matched.id() == host.id())
                         .orElse(false))
@@ -909,13 +914,21 @@ final class TrustService implements P10Service {
 
     private List<P10User> matchedUsers(int groupId, List<P10User> users, List<TrustStore.Host> trustHosts) {
         return users.stream()
+                .filter(user -> !isServiceServer(user.serverNumeric()))
                 .filter(user -> store.match(user.ipAddress(), trustHosts)
                         .map(host -> host.groupId() == groupId)
                         .orElse(false))
                 .toList();
     }
 
+    /**
+     * Users of service servers and of this server (e.g. the TrojanScan swarm, whose clients borrow the host and
+     * address of a real user) ride on the trust of that user and never count against its limits.
+     */
     private boolean isServiceServer(String numeric) {
+        if (!localServer.isEmpty() && localServer.equals(numeric)) {
+            return true;
+        }
         return networkState != null && networkState.serverByNumeric(numeric)
                 .map(server -> server.modes().contains('s')).orElse(false);
     }
@@ -1045,6 +1058,16 @@ final class TrustService implements P10Service {
 
     private static long now() {
         return Instant.now().getEpochSecond();
+    }
+
+    private List<ServiceCommandHelp.Command> availableCommands(P10User actor) {
+        boolean developer = developer(actor);
+        return COMMANDS.stream().filter(command -> switch (command.name()) {
+            case "TRUSTCLEANUP", "TRUSTPOLICYIRC", "TRUSTPOLICYAUTH", "TRUSTSOCKETS" -> developer;
+            case "TRUSTRESYNC" -> "slave".equals(role);
+            case "TRUSTFORCERESYNC" -> "master".equals(role);
+            default -> !"slave".equals(role) || !isTrustDataCommand(command.name());
+        }).toList();
     }
 
     private boolean developer(P10User actor) {

@@ -2790,8 +2790,9 @@ final class ChanServService implements P10Service {
             return;
         }
         String topic = command.equals("CLEARTOPIC") ? "" : joinParts(parts, 2);
-        if (topic.length() > 300 || topic.chars().anyMatch(Character::isISOControl)) {
-            reply(context, numeric, "Topic must be at most 300 characters and contain no control characters.");
+        if (!P10Link.validTopic(topic)) {
+            reply(context, numeric, "Topic must be at most 300 characters and contain no control characters"
+                    + " other than IRC formatting codes.");
             return;
         }
         store.setChannelSetting(registration.name(), "topic", topic);

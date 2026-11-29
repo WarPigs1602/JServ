@@ -1101,11 +1101,18 @@ final class P10Link {
                 continue;
             }
             String topic = burstTopic(channel.name());
-            if (topic.isBlank() || topic.length() > 300 || topic.chars().anyMatch(Character::isISOControl)) {
+            if (topic.isBlank() || !validTopic(topic)) {
                 continue;
             }
             context.setChannelTopic(channel.name(), topic);
         }
+    }
+
+    /** Topics may carry IRC formatting codes (bold, color, reset, reverse, italic, underline, strike, monospace). */
+    static boolean validTopic(String topic) {
+        return topic != null && topic.length() <= 300 && topic.chars().noneMatch(
+                character -> Character.isISOControl(character) && "\u0002\u0003\u000F\u0011\u0016\u001D\u001E\u001F"
+                        .indexOf(character) < 0);
     }
 
     private synchronized void trackServiceChannelMembership() {
@@ -1144,7 +1151,7 @@ final class P10Link {
                 }
             } else if (pendingRelaysByNick.containsKey(target.toLowerCase(Locale.ROOT))) {
                 notifyEvent(new P10Event.MessageReceived(message.prefix(), sourceNick, target, text, notice));
-            } else if (target.startsWith("#") || target.startsWith("+")) {
+            } else if (target.startsWith("#") || target.startsWith("+") || isLocalClient(target)) {
                 notifyEvent(new P10Event.MessageReceived(message.prefix(), sourceNick, target, text, notice));
             }
         }
@@ -1268,6 +1275,32 @@ final class P10Link {
             }
 
             @Override
+            public String introduceUser(String nick, String ident, String host, String ipAddress,
+                    String realName, String modes) {
+                return introduceLocalUser(nick, ident, host, ipAddress, realName, modes);
+            }
+
+            @Override
+            public void joinChannelAs(String userNumeric, String channel) {
+                joinLocalUser(userNumeric, channel);
+            }
+
+            @Override
+            public void quitUser(String userNumeric, String reason) {
+                quitLocalUser(userNumeric, reason);
+            }
+
+            @Override
+            public void partChannelAs(String userNumeric, String channel, String reason) {
+                partLocalUser(userNumeric, channel, reason);
+            }
+
+            @Override
+            public void noticeAs(String sourceNumeric, String targetNumeric, String message) {
+                noticeFromLocalUser(sourceNumeric, targetNumeric, message);
+            }
+
+            @Override
             public void joinChannel(String channel) {
                 if (!validChannelName(channel)) {
                     throw new IllegalArgumentException("Invalid channel name");
@@ -1327,8 +1360,7 @@ final class P10Link {
 
             @Override
             public void setChannelTopic(String channel, String topic) {
-                if (!validChannelName(channel) || topic == null
-                        || topic.length() > 300 || topic.chars().anyMatch(Character::isISOControl)) {
+                if (!validChannelName(channel) || !validTopic(topic)) {
                     throw new IllegalArgumentException("Invalid channel topic");
                 }
                 P10Channel current = networkState.channel(channel)
@@ -1377,6 +1409,104 @@ final class P10Link {
                         enabled ? "+" : "-", serviceOpMode(targetNumeric, mode), targetNumeric);
             }
         };
+    }
+
+    private synchronized String introduceLocalUser(String nick, String ident, String host, String ipAddress,
+            String realName, String modes) {
+        if (!isP10Token(nick) || !isP10Token(ident) || !isP10Token(host) || nick.length() > 30
+                || ident.length() > 10 || host.length() > 63 || realName == null || realName.isBlank()
+                || realName.length() > 50 || realName.chars().anyMatch(Character::isISOControl)
+                || modes == null || !modes.matches("[A-Za-z]*")) {
+            throw new IllegalArgumentException("Invalid user description");
+        }
+        if (!servicesJoined || writer == null) {
+            throw new IllegalStateException("The link to the uplink is not synchronized yet");
+        }
+        if (networkState.userByNick(nick).isPresent()) {
+            throw new IllegalArgumentException("Nickname is already in use");
+        }
+        String numeric = allocateUserNumeric();
+        long now = System.currentTimeMillis() / 1000;
+        String ip = TrustCidr.encodeP10Ipv4(ipAddress);
+        send("%s N %s 2 %d %s %s +%s %s %s :%s", config.numeric(), nick, now, ident, host, modes, ip,
+                numeric, realName);
+        notifyEvents(networkState.introduceUser(new P10User(numeric, nick, ident, host, config.numeric(), now,
+                modes("+" + modes), realName, "", 0, 0, 0, "", "", "", Set.of(),
+                ipAddress == null ? "" : ipAddress)));
+        return numeric;
+    }
+
+    private synchronized void joinLocalUser(String userNumeric, String channel) {
+        requireOwnedUser(userNumeric);
+        if (!validChannelName(channel)) {
+            throw new IllegalArgumentException("Invalid channel name");
+        }
+        long timestamp = networkState.channel(channel).map(P10Channel::timestamp)
+                .filter(value -> value > 0).orElse(System.currentTimeMillis() / 1000);
+        send("%s J %s %d", userNumeric, channel, timestamp);
+        notifyEvent(networkState.joinChannel(userNumeric, channel, timestamp));
+    }
+
+    private synchronized void quitLocalUser(String userNumeric, String reason) {
+        requireOwnedUser(userNumeric);
+        if (reason == null || reason.chars().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("Invalid quit reason");
+        }
+        send("%s Q :%s", userNumeric, reason);
+        notifyEvent(networkState.removeUser(userNumeric, reason));
+    }
+
+    /** Only users introduced through the context (never services) may be driven by other services. */
+    private synchronized void partLocalUser(String userNumeric, String channel, String reason) {
+        requireOwnedUser(userNumeric);
+        if (!validChannelName(channel) || reason == null || reason.chars().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("Invalid channel part request");
+        }
+        send("%s L %s :%s", userNumeric, channel, reason);
+        notifyEvent(networkState.partChannel(userNumeric, channel, reason));
+    }
+
+    private synchronized void noticeFromLocalUser(String sourceNumeric, String targetNumeric, String message) {
+        requireOwnedUser(sourceNumeric);
+        if (!isUserNumeric(targetNumeric) || message == null
+                || message.chars().anyMatch(character -> character == '\r' || character == '\n' || character == 0)) {
+            throw new IllegalArgumentException("Invalid notice");
+        }
+        send("%s O %s :%s", sourceNumeric, targetNumeric, message);
+    }
+
+    /** True for a user introduced by a service module (a fake or patrol client), not for a service itself. */
+    private boolean isLocalClient(String numeric) {
+        return !servicesByNumeric.containsKey(numeric) && networkState.userByNumeric(numeric)
+                .filter(user -> user.serverNumeric().equals(config.numeric())).isPresent();
+    }
+
+    private void requireOwnedUser(String userNumeric) {
+        P10User user = networkState.userByNumeric(userNumeric).orElse(null);
+        if (user == null || !user.serverNumeric().equals(config.numeric())
+                || servicesByNumeric.containsKey(userNumeric)) {
+            throw new IllegalArgumentException("Not a local non-service user");
+        }
+    }
+
+    private String allocateUserNumeric() {
+        for (int attempt = 0; attempt < MAX_SERVICES; attempt++) {
+            int index = nextRelayNumeric++;
+            if (nextRelayNumeric >= MAX_SERVICES) {
+                nextRelayNumeric = services.size();
+            }
+            String numeric = serviceNumeric(config.numeric(), index);
+            if (networkState.userByNumeric(numeric).isEmpty()) {
+                return numeric;
+            }
+        }
+        throw new IllegalStateException("No P10 user numeric is available");
+    }
+
+    private static boolean isP10Token(String value) {
+        return value != null && !value.isEmpty() && value.chars().noneMatch(
+                character -> Character.isWhitespace(character) || Character.isISOControl(character)
+                        || character == ':');
     }
 
     /** With extendedModes, local services carry +y instead of +o. */

@@ -29,12 +29,13 @@ The project currently includes:
 - A service API for private messages, network events, current network state,
   channel operations, and periodic timer callbacks.
 - Per-server P10 route-latency probes, displayed alongside user counts in
-  InfoServ's server list.
+  OperServ's server list.
 - An optional secure WebSocket API (token + password) for real-time network
   events, read-only queries, configured server commands and service
   functions, bound to loopback and disabled by default.
-- Fourteen built-in service types, including help, channel recovery, nickname
-  history, search, and Newserv-compatible IP/CIDR trust policy.
+- Sixteen built-in service types, including help, channel recovery, nickname
+  history, search, Newserv-compatible IP/CIDR trust policy, and open proxy and
+  trojan scanning.
 - Shared JDBC access for SQLite and PostgreSQL. Persistent services manage
   their own tables in the configured database.
 
@@ -66,9 +67,24 @@ java -jar target/jserv-1.0-SNAPSHOT-jar-with-dependencies.jar config.json --debu
 
 When the uplink disconnects, JServ logs the failure and attempts to reconnect.
 
+### Daemon mode
+
+`--daemon` (or `-d`) starts JServ in the background and returns immediately.
+Output goes to `jserv.log` and the process id to `jserv.pid` (removed on
+shutdown); change them with `--log-file <path>` and `--pid-file <path>`.
+Starting again while the PID file points to a running process is refused.
+`--pid-file` can also be used without `--daemon`.
+
+```shell
+java -jar target/jserv-1.0-SNAPSHOT-jar-with-dependencies.jar config.json --daemon
+```
+
+Stop the daemon with the process id from the PID file (`kill $(cat jserv.pid)`
+on Unix, `Stop-Process -Id (Get-Content jserv.pid)` in PowerShell).
+
 ## Configuration
 
-The configuration is JSON. The following is a minimal example with InfoServ
+The configuration is JSON. The following is a minimal example with OperServ
 and ChanServ enabled:
 
 ```json
@@ -90,11 +106,11 @@ and ChanServ enabled:
   },
   "services": [
     {
-      "type": "info",
-      "nick": "InfoServ",
-      "ident": "infoserv",
-      "account": "InfoServ",
-      "description": "Network information",
+      "type": "operserv",
+      "nick": "OperServ",
+      "ident": "operserv",
+      "account": "OperServ",
+      "description": "Network administration",
       "enabled": true
     },
     {
@@ -128,10 +144,10 @@ and ChanServ enabled:
 | `connection.numeric` | Two-character P10 server numeric (`A-Z` or `0-9`) |
 | `connection.ident`, `connection.account` | Identity fields for the local server user |
 | `serviceChannel` | Channel eligible service users join together in the local P10 burst; defaults to `#twilightzone` when omitted or empty |
-| `services` | Service users to register; at least one must be enabled |
+| `services` | Service users and internal command backends; at least one must be enabled |
 | `services[].type` | Service factory type, such as `chanserv` |
-| `services[].nick`, `ident`, `account`, `description` | Identity and description of that service user |
-| `services[].enabled` | Whether to register this service; defaults to `true` |
+| `services[].nick`, `ident`, `account`, `description` | Identity and description for registered services; internal backend types keep these required fields but do not register them as IRC users |
+| `services[].enabled` | Whether to enable this service or backend; defaults to `true` |
 | `services[].joinServiceChannel` | Override the service's default service-channel join behavior |
 | Other service properties | Passed as string options; JSON strings, numbers, and booleans are accepted |
 
@@ -165,12 +181,12 @@ The optional API (secure WebSocket only) lets external tools run **configured IR
       "params": {"message": {"description": "Text", "multiword": true, "pattern": ".{1,400}"}}
     }
   },
-  "services": {"InfoServ": ["info", "message", "notice"]}
+  "services": {"OperServ": ["info", "message", "notice"]}
 }
 ```
 
 * `commands.<name>`: `source` is `server` or the nick of an enabled service; JServ prefixes the line with that numeric. `template` is a P10 command (`[A-Z]{1,12}`) followed by arguments. Placeholders: `{server}`, `{source}`, `{now}` and declared params. Every param must be used and is required. A `multiword` param is only allowed as the final `:{name}`. Default patterns: `\S{1,255}` (single token) or `.{1,400}` (multiword); custom patterns use RE2 syntax.
-* `services.<Nick>`: allowed function names, or `"*"` for all. The nick must match an enabled service's `nick`, even when the API is disabled.
+* `services.<Nick>`: allowed function names, or `"*"` for all. The nick must match an enabled, network-registered service's nick, even when the API is disabled.
 * Raw lines do not update JServ's local network state; prefer service functions such as `kill` or `kick` where state tracking matters.
 
 #### Connection (WebSocket only)
@@ -206,7 +222,7 @@ Everything is JSON text frames, one object per frame.
 {"id":"0","type":"capabilities"}
 {"id":"1","type":"query","command":"ISON","arguments":["Alice"]}
 {"id":"2","type":"command","name":"wallops","params":{"message":"Hello"}}
-{"id":"3","type":"function","service":"InfoServ","function":"message","params":{"target":"#chan","message":"Hi"}}
+{"id":"3","type":"function","service":"OperServ","function":"message","params":{"target":"#chan","message":"Hi"}}
 ```
 
 Allowlists, parameter validation and the rate limit apply to every instruction.
@@ -226,7 +242,7 @@ Allowlists, parameter validation and the rate limit apply to every instruction.
 
 #### Built-in service functions
 
-Available on every service when allowed: `info`, `message` (target, message), `notice`, `join`, `part`, `kick`, `invite`, `topic`, `modes`, `kill` and `relay` (sends a command as a temporary client and returns the replies, max 100 lines / 10 s). Service-specific: NickHistory `history` (nick, optional limit 1-50). Send a `capabilities` instruction for exact parameters.
+Available on every registered service when allowed: `info`, `message` (target, message), `notice`, `join`, `part`, `kick`, `invite`, `topic`, `modes`, `kill` and `relay` (sends a command as a temporary client and returns the replies, max 100 lines / 10 s). OperServ also exposes NickHistory's `history` function (nick, optional limit 1-50) when the `nickhistory` backend is configured. Send a `capabilities` instruction for exact parameters.
 
 #### Adding functions to a service
 
@@ -251,14 +267,23 @@ timestamp store are pooled; SQLite connections are not.
 
 ## Included services
 
-All services are registered through Java's `ServiceLoader`. Use
-`/msg <service-nick> HELP` or `SHOWCOMMANDS` for the live command list; use
-`HELP <command>` for command-specific syntax.
+Service implementations are registered through Java's `ServiceLoader`. Use
+`/msg OperServ HELP` or `SHOWCOMMANDS` for the command list; use
+`HELP <command>` for command-specific syntax. The `info`, `echo`, `chanfix`,
+`nickhistory`, `search`, and `trusts` entries are internal command backends:
+they do not register separate IRC nicks, and their commands run through
+OperServ. Their `nick`, `ident`, and `account` fields are optional (they
+default to the type) and should be omitted. Keep their configuration entries to
+enable those features and set their options. A4Stats retains its own service nick and commands. ChanServ,
+HostServ, SpamScan, HelpServ, and Request keep their own commands; SASL remains
+a protocol-only service. API function allowlists that still name a former
+backend nick are remapped to OperServ; API clients should address OperServ.
+NickHistory's `history` API function is exposed there.
 
 | Type | Purpose and current functionality |
 | --- | --- |
-| `info` | `NETWORK`, `SERVER`, filtered `SERVERLIST` with per-server user counts and latency, `USERSTATS`, `CHANNEL`, and visibility-aware `WHOIS` with sign-on age; also `VERSION` and help. |
-| `echo` | `ECHO <text>` for basic service/API testing. |
+| `info` | Internal backend for OperServ commands `NETWORK`, `SERVER`, `SERVERLIST`, `USERSTATS`, `VERSION`, `INFOCHANNEL`, and `INFOWHOIS`; the prefixed aliases avoid conflicts with OperServ's own `CHANNEL` and `WHOIS`. |
+| `echo` | Internal backend for OperServ command `ECHO <text>` for basic service/API testing. |
 | `chanserv` | Account registration and authentication, channel registration/access, channel policy enforcement, moderation, bans, and channel suspensions. See [ChanServ details](#chanserv-details). |
 | `hostserv` | `VHOST`, `UHOST`, and `WHOAMI`; registered hosts are available to users with the applicable account privilege. |
 | `sasl` | SASL `PLAIN` and `SCRAM-SHA-1`, `SCRAM-SHA-256`, and `SCRAM-SHA-512` authentication against ChanServ accounts. |
@@ -266,17 +291,20 @@ All services are registered through Java's `ServiceLoader`. Use
 | `spamscan` | Channel spam and bad-word scanning, optional DNSBL checks, and G-line actions. |
 | `operserv` | Newserv `control`-style account, operator, channel, and G-line administration. Some original commands are not ported. |
 | `helpserv` | Interactive Newserv-style help menus, configurable support queues, and staff commands. |
-| `chanfix` | Tracks channel operator time and can restore op to a qualified member of an opless channel. |
-| `nickhistory` | `WHOWAS` and `HISTORY` for nickname changes and departures observed while JServ is running. |
-| `search` | Searches online nicknames and visible channel names. |
-| `trusts` | Newserv-style trust groups, IP/CIDR matching, IAuth policy socket, and optional XSB master/slave replication. |
-| `a4stats` | Native Java port of Newserv A4Stats: channel activity totals, top users, recent topics, and kick history with per-channel privacy. |
+| `chanfix` | Internal backend for OperServ commands `FIX` and `SCORE`; tracks operator time and can restore op to a qualified member of an opless channel. |
+| `nickhistory` | Internal backend for OperServ commands `NICKWHOWAS` and `HISTORY` for nickname changes and departures observed while JServ is running. |
+| `search` | Internal backend for OperServ commands `SEARCH`, `SEARCHNICK`, `SEARCHCHANNEL`, `TGROUP`, and `THASTRUST` for online nicknames, visible channels, and trust matches. |
+| `trusts` | Internal backend for OperServ trust administration; continues IP/CIDR matching, IAuth policy, and optional XSB replication. |
+| `a4stats` | Separate A4Stats service with channel activity totals, top users, recent topics, and kick history with per-channel privacy. |
+| `proxyscan` | Separate ProxyScan service that probes connecting hosts for open proxies and G-Lines them. See [ProxyScan](#proxyscan). |
+| `trojanscan` | Separate TrojanScan service whose client swarm watches channels and messages for worm text and G-Lines infected users. See [TrojanScan](#trojanscan). |
 
 ### A4Stats
 
 Configure a service with `"type": "a4stats"` and a unique nick (for example
 `StatsServ`). IRC operators can enable collection with
-`ADDCHAN <#channel> [privacy]`; privacy defaults to `1`. A4Stats only joins a
+`/msg StatsServ ADDCHAN <#channel> [privacy]`; privacy defaults to `1`. A4Stats
+only joins a
 monitored channel while it is non-empty and its configured channel service
 (by default `ChanServ`) is present. Override that nick with the service option
 `"channelServiceNick": "OtherChanServ"`.
@@ -424,33 +452,36 @@ JServ's current service API.
 ### ChanFix
 
 ChanFix records operator time in the shared database, flushing scores at least
-once per minute and using a rolling 30-day score window. `SCORE <#channel>`
-shows the top scores. `FIX <#channel>` is an explicit request: the requester
-must be on an opless channel, the network must not be mid-split, and the
-highest-scoring current member must meet
+once per minute and using a rolling 30-day score window. Use
+`/msg OperServ SCORE <#channel>` to show the top scores.
+`/msg OperServ FIX <#channel>` is an explicit request: the requester must be
+on an opless channel, the network must not be mid-split, and the highest-scoring current member must meet
 `minimumScoreSeconds` (default `300`). Scores identify authenticated users by
 account and unauthenticated users by their current nick. This is a lightweight
 JServ recovery service, not full Newserv ChanFix parity.
 
 ### NickHistory
 
-`WHOWAS <nick>` shows the latest stored event and `HISTORY <nick>` shows up to
-five. JServ records nick changes and removals it observes after startup; it
-does not import history from another services installation. Records omit
+`/msg OperServ NICKWHOWAS <nick>` shows the latest stored event and
+`/msg OperServ HISTORY <nick>` shows up to five. JServ records nick changes and
+removals it observes after startup; it does not import history from another
+services installation. Records omit
 account and host details and expire after `retentionDays` (default `90`).
 
-### SearchServ
+### Search backend
 
-`NICK <text>` and `CHANNEL <text>` (or `SEARCH NICK|CHANNEL <text>`) perform
+`/msg OperServ SEARCHNICK <text>` and
+`/msg OperServ SEARCHCHANNEL <text>` (or `SEARCH NICK|CHANNEL <text>`) perform
 case-insensitive substring searches of current network state. Results are
 capped at 20, and secret/private channels are hidden from non-members.
 IRC operators can also use `TGROUP <group>` or `THASTRUST` (also available
 through `SEARCH`) to find online users matched by TrustServ. `TGROUP` uses the
 most-specific matching trust host, matching TrustServ policy selection.
 
-### TrustServ
+### Trust backend
 
-Trusts now uses Newserv's trust-group model: IP/CIDR hosts, most-specific
+TrustServ commands are issued to OperServ. Trusts uses Newserv's trust-group
+model: IP/CIDR hosts, most-specific
 network matching, per-group connection and ident limits, required ident,
 per-node limits, unthrottling, expiry, usage metadata, and cleanup flags.
 `TRUSTGROUPADD/DEL/MODIFY`, `TRUSTADD/DEL`, `TRUSTHOSTMODIFY`, `TRUSTLIST`,
@@ -458,7 +489,7 @@ per-node limits, unthrottling, expiry, usage metadata, and cleanup flags.
 `TRUSTGLINESUGGEST` are available to IRC operators. Developer-only actions
 also require an account in `developerAccounts`. `TRUSTLIST` accepts `*` and
 `?` wildcards in group-name selectors. `TRUSTGLINESUGGEST` evaluates the full
-requested IP/CIDR range. SearchServ's `TGROUP` and `THASTRUST` commands find
+requested IP/CIDR range. The `TGROUP` and `THASTRUST` commands find
 online users by their most-specific matching trust. Use `TRUSTLIST &<qid>` to
 look up a group by its `Qwhois` contact, or add `-v` to show group metadata,
 including its creator, contact, comment, and usage counters.
@@ -468,6 +499,12 @@ each user only to the group selected by the most-specific matching host.
 other groups are labeled. Child networks are marked with `*` and displayed with
 `TRUSTLIST -v`.
 
+Clients introduced by JServ itself, such as the TrojanScan swarm whose clients
+borrow the host and address of a real user, use the trust of that user without
+counting against it: they are ignored by the node, group, and ident limits,
+usage counters, `TRUSTSPEW`, and the `enforcePolicyIrc` G-Lines. This prevents
+clone errors and G-Lines against the borrowed address.
+
 Newserv-compatible IAuth checks use the TRUST TCP protocol. Enable it with
 `policyEnabled`, set `policyPort` (Newserv's default is `5776`), and add each
 authorized client as a service option named `policyServer.<server-name>` with
@@ -476,16 +513,14 @@ its shared secret as the value. For example:
 ```json
 {
   "type": "trusts",
-  "nick": "TrustServ",
-  "ident": "trustserv",
-  "account": "TrustServ",
   "description": "Newserv-compatible IP/CIDR trust policy",
   "policyEnabled": true,
   "policyServer.iauth.example.net": "use-the-same-secret-as-iauth"
 }
 ```
 
-Set `nick`, `ident`, and `account` to the desired TrustServ identity. Keep the
+This is an internal backend definition; it does not register a TrustServ IRC
+nick, so no `nick`, `ident`, or `account` is needed. Keep the
 IAuth shared secret private; do not commit a real value to version control.
 The listener binds to `127.0.0.1` by default;
 set `policyBindAddress` only when the IAuth peer is on a private, firewalled
@@ -535,8 +570,8 @@ Options:
 | `minConnectSeconds` | `300` | Minimum connection age for request checks |
 | `fastTrackTargets` | `2` | Request fast-track limit per account and hour |
 
-ChanFix is available as a separate optional service; `REQUESTOP` retains its
-existing connection-age and channel-op checks and does not consult ChanFix
+The optional ChanFix backend can be enabled alongside Request; `REQUESTOP`
+retains its existing connection-age and channel-op checks and does not consult ChanFix
 scores. Chanstats, Q, and L-based checks are not applicable to this port.
 
 ### SpamScan
@@ -547,19 +582,133 @@ include `ADDCHAN`, `DELCHAN`, `BADWORD`, and `SCORE`. Configuration options incl
 `violationUrl`, and `dnsbl`. Channel registrations and scan-related data are
 stored in `jserv_spamscan_*` tables.
 
+### ProxyScan
+
+ProxyScan ports the Newserv `proxyscan` module. Every client that connects is
+probed for open proxies; a probe asks the remote proxy to connect back to
+ProxyScan's built-in listener, and a host whose proxy relays that connection is
+G-Lined (`*@ip`, `glineDuration` seconds, with an `ID` that `SPEW` and
+`SHOWKILL` can look up). Hosts that look clean are cached for
+`rescaninterval` seconds, hosts with an open proxy for seven times that long;
+the cache is saved hourly and by `SAVE`. A host that was seen with an open
+proxy and returns after 30 minutes gets a 10-minute G-Line while its known
+proxies are re-checked. Probes that connected but got no answer are repeated
+up to three times at five-minute intervals.
+
+Only IRC operators can use the service: `STATUS`, `LISTOPEN`, `SAVE`,
+`SPEW <ip>`, `SHOWKILL <id>`, `SCAN <ip>`, `SCANFILE`, `SCANNICKS <search>`,
+`SHOWCOMMANDS`, and `HELP`. `SCANNICKS` replaces the Newserv `pscan` search
+function: it accepts the same nick-search syntax as `NICKWATCH` and scans up to
+1000 matching users. Loopback, private, link-local, and multicast addresses are
+never scanned.
+
+The service does nothing until `ipv4`, the public address that proxies connect
+back to, is set. Options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `ipv4` | none | Public IPv4 address of the listener (required) |
+| `ipv6` | none | Public IPv6 address of the listener; IPv6 probe types are off without it |
+| `port` | `9999` | Listener port; it must be reachable from the Internet |
+| `bind4`, `bind6` | `ipv4`, `ipv6` | Local addresses to listen on, for NAT setups |
+| `maxscans` | `200` | Concurrent scans (worker threads) |
+| `maxqueue` | `100000` | Maximum number of queued scans; further scans are dropped |
+| `timeout` | `60` | Seconds to wait for a connection or answer |
+| `rescaninterval` | `3600` | Seconds before a clean host is scanned again |
+| `glineDuration` | `43200` | G-Line length in seconds |
+| `url` | none | Explanation page named in the G-Line reason |
+| `scans` | the Newserv list | Comma-separated `type:port` probes; types are `http`, `socks4`, `socks5`, `wingate`, `cisco`, `direct`, `router`, `ext` |
+| `magic` | `:proxyscan.jserv 451 * :Register first.` | Line the listener sends; probes look for it in the answer. Set it to your IRCd's `451` reply to make `direct` probes useful |
+| `exthost`, `extport` | none | External scanner for the `ext` probe (`SCAN <ip>`, answer `DETECTED`) |
+| `scanFile` | `data/doscan.txt` | File for `SCANFILE` (`ip port` per line) |
+| `portsFile` | `data/ports.txt` | Optional `ip-or-cidr port` list that is probed aggressively on connect |
+
+Differences from Newserv: scans run in worker threads instead of an event
+loop, detections are stored in `jserv_proxyscan_openproxies` and the host cache
+in `jserv_proxyscan_hosts` (the module's data files and PostgreSQL table are
+not used), `SCANFILE` accepts single addresses only (`portsFile` also accepts CIDR
+masks), and IPv6 hosts are G-Lined by host name when a user is still online.
+
+### TrojanScan
+
+TrojanScan ports the Newserv `trojanscan` module. A swarm of fake clients
+(75 joining clients and 75 long-term watchers by default, created like the
+OperServ patrol clients) cycles through the largest open channels (the
+`minchansize` largest, at most `maxchans`), plus configured channels, and
+listens for text that matches a phrase of a known worm. Private messages and
+notices to the clients, channel messages and notices in channels they are in,
+and part reasons anywhere on the network are checked. Matches are reported to
+`reportChannel` (`g:` G-Line, `m:` monitored only, `w:` warning, `n:` notice);
+for worms that are set to G-Line, the sender is banned for 12 hours times the
+number of earlier hits (20 times for epidemic worms, at most 7 days), unless
+more than `maxusers` users share the mask, the worm has no removal data, or
+the user is an operator or on a services server. The clients answer CTCP
+`VERSION` with the `versionreply` setting; operators and staff get a hint that
+the client belongs to the swarm.
+
+Worms, phrases, channels, settings, staff, hits, and logs are stored in
+`jserv_trojanscan_*` tables. Phrases are case-insensitive RE2 expressions (no
+back references or look-around); a first capture group is shown in reports.
+Staff are TrojanScan accounts with the flags `+d` developer, `+t` team
+leader, `+s` staff, `+w` website, and `+c` cat; the first `HELLO` of an
+IRC operator creates a developer. Setting the `rehash` row of
+`jserv_trojanscan_settings` to `1` makes TrojanScan reload within a minute.
+
+Commands: `HELLO`, `CHANGELEV`, `DELUSER`, `LISTUSERS`, `WHOIS`, `STATUS`,
+`CHANLIST`, `JOIN <#channel>`, `RESCHEDULE`, `REHASH`, `MEW`, `CAT`,
+`SHOWCOMMANDS`, and `HELP`. Because there is no web site to edit the data,
+website-flagged staff can also use `WORMS`, `PHRASES [wormid]`, `ADDWORM`,
+`SETWORM`, `DELWORM`, `ADDPHRASE`, `DELPHRASE`, `ADDCHAN [exempt]`, and `DELCHAN`.
+New worms only monitor until `SETWORM <id> gline user|host` and
+`SETWORM <id> data <text>` are set. Unmatched private messages are kept in
+`jserv_trojanscan_unknownlog` for `unknownLogDays` days.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `reportChannel` | `#trojanscan` | Channel for reports; TrojanScan joins it |
+| `clones`, `watchClones` | `75`, `75` | Number of joining and watching clients |
+| `maxchans` | `750` | Channels scanned per cycle |
+| `cycletime` | `16000` | Seconds for one cycle; `cycletime / maxchans` must be at least 1 |
+| `parttime` | `2600` | Seconds a joining client stays in a channel |
+| `minchansize` | `150` | Smallest channel that is scanned (no `+k`, `+i`, or `+r` channels) |
+| `maxusers` | `20` | Most users a G-Line mask may hit |
+| `url` | none | Page prefix named in the G-Line reason (the worm id is appended) |
+| `catFile` | built-in | File for `CAT` |
+| `logUnknown`, `unknownLogDays` | `true`, `30` | Keep unmatched private messages |
+
+Differences from Newserv: the clients do not change nicknames, their sign-on
+time is the creation time, a Newserv MySQL database is not used (the data
+lives in the JServ database), and part reasons that match nothing are not
+logged.
+
 ### OperServ
 
 OperServ ports the Newserv `control` module. Its command set includes:
 
 - G-lines: `GLINE`, `BLOCK`, `SMARTGLINE`, `UNGLINE`, `DESTROYGLINE`,
-  `GLSTATS`, `GLIST`, `GLINELOG`, `GLINEUNDO`, `SYNCGLINES`, and
-  `CLEANUPGLINES`
+  `CLEARCHAN`, `TRUSTGLINE`, `TRUSTUNGLINE`, `GLSTATS`, `GLIST`, `GLINELOG`,
+  `GLINEUNDO`, `SYNCGLINES`, `CLEANUPGLINES`, `LOADGLINES`, and `SAVEGLINES`
 - Server jupes: `ADDJUPE`, `ACTIVATEJUPE`, `DEACTIVATEJUPE`, and `JUPELIST`
 - User and network administration: `HELLO`, `USERFLAGS`, `NOTICEFLAGS`,
   `DELUSER`, `LISTUSERS`, `STATUS`, `WHOIS`, `CHANNEL`, `KILL`, `KICK`,
   `SPEW`, `SPEWCHAN`, and `COMPARE`
 - Broadcasts: `BROADCAST`, `OBROADCAST`, `MBROADCAST`, and `SBROADCAST`
 - Help: `SHOWCOMMANDS` and `HELP`
+
+The following Newserv modules are available as OperServ commands too:
+
+| Newserv module | OperServ commands | Notes |
+| --- | --- | --- |
+| `regexgline` | `REGEXGLINE`, `REGEXDELGLINE`, `REGEXGLIST`, `REGEXSPEW`, `REGEXIDLOOKUP`, `REGEXRESCAN` | Patterns use RE2 syntax (no back references or look-around) and match `nick!user@host<CR>realname`. Classes `drone`, `proxy`, `spam`, `other`, and `reservednick`; types 1-6 (instant/delayed user@host G-Line, *@host G-Line, kill). Stored in `jserv_regexglines`. Options: `regexMaxCasualties` (`5000`), `regexMaxSpew` (`300`), `regexExpiryTime` (`1800` seconds), and `regexMaxPerGline` (`5`). |
+| `nickwatch` | `NICKWATCH`, `NICKUNWATCH`, `NICKWATCHES` | Watches use a small S-expression filter language modelled on Newserv's nicksearch, for example `(and (host *.example.com) (not (authname)))`. Functions: `and`, `or`, `not`, `match`, `regex`, `eq`, `lt`, `gt`, `length`, `cidr`, `ipvsix`, `channel`, and the user attributes `nick`, `ident`, `host`, `realname`, `away`, `authname`, `authid`, `authts`, `timestamp`, `age`, `ip`, `modes`, `channels`, `server`, and `hostmask`. Watches live in memory, last at most seven days, and report hits to operators with the `h` notice flag. |
+| `splitlist` | `SPLITLIST`, `SPLITLISTRELAY`, `SPLITADD`, `SPLITDEL` | Splits are tracked while JServ runs; they are not persisted. |
+| `patrol` | `PATROLJOIN`, `PATROLPART`, `PATROLLIST` | Patrol clients borrow host, ident, and realname pieces from existing users and are replaced every 15 minutes. |
+| `fakeusers` | `FAKEUSER`, `FAKELIST`, `FAKEKILL` | Fake users are stored in `jserv_fakeusers`, reconnect after a kill, and are removed when killed twice within a minute. |
+| `rbl` | `LOOKUPRBL`, `LISTRBL` | Configure `rbl.zonefile.<name>` (zone file path, reloaded every five minutes) and `rbl.dns.<name>` (DNSBL zone) options. Zone file RBL hits are added to `WHOIS`. |
+| `clonehistogram`, `nsmstats`, `chanprofile`, `numerictracker`, `signontracker` | `CLONEHISTOGRAM`, `CHANHISTOGRAM`, `NSMHISTOGRAM`, `CHANPROFILES`, `LISTNUMERICS`, `LISTNOSIGNONUSERS` | `NSMHISTOGRAM` reports the JVM memory pools because JServ has no NSMalloc pools. Server numerics are stored in `jserv_numerics`. |
+| `chanstats` | `CHANSTATS`, `CHANSEARCH`, `CHANNELHISTOGRAM`, `USERHISTOGRAM`, `EXPIRECHECK`, `CHANSTATSSAVE` | Channel sizes are sampled every six minutes and kept for 14 days in `jserv_chanstats`. |
+| `whowas` | `WHOWAS`, `WHOWASCHASE` | Keeps the last `whowasRecords` (default `10000`) quits, kills, and nick changes in memory. |
+| `horse`, `carrot`, `facepalm` | `HORSE`, `CARROT`, `FACEPALM` | Available to every IRC operator. |
 
 The first OperServ `HELLO` creates a developer account (`+dos`). OperServ
 stores its users, G-Lines, and server jupes in `jserv_operserv_users`,
@@ -572,9 +721,10 @@ services are not tracked by this store.
 
 Some commands from the original module are not included: module lifecycle
 management is not applicable without a module system, GeoIP-dependent
-broadcasting is not available, and trust-module administration is not ported.
-G-Line hit counts currently match IPv4 CIDR masks against users whose host is
-an IP.
+broadcasting is not available, and the remaining trust-module administration
+is handled by TrustServ. `TRUSTGLINE` only covers the IPv4 hosts of a trust
+group. G-Line hit counts currently match IPv4 CIDR masks against users whose
+host is an IP.
 
 ## ChanServ details
 

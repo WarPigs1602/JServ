@@ -98,6 +98,31 @@ record TrustCidr(byte[] network, int prefixLength) {
         }
     }
 
+    /** Encodes a dotted IPv4 address as the six-character P10 base64 form; unusable input encodes as 0.0.0.0. */
+    static String encodeP10Ipv4(String address) {
+        long value = 0;
+        String[] octets = address == null ? new String[0] : address.split("\\.", -1);
+        if (octets.length == 4) {
+            try {
+                for (String octet : octets) {
+                    int part = Integer.parseInt(octet);
+                    if (part < 0 || part > 255) {
+                        return "AAAAAA";
+                    }
+                    value = (value << 8) | part;
+                }
+            } catch (NumberFormatException ex) {
+                return "AAAAAA";
+            }
+        }
+        char[] encoded = new char[6];
+        for (int index = encoded.length - 1; index >= 0; index--) {
+            encoded[index] = P10_BASE64.charAt((int) (value & 63));
+            value >>>= 6;
+        }
+        return new String(encoded);
+    }
+
     boolean contains(String address) {
         try {
             byte[] candidate = parseAddress(address);

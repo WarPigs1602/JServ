@@ -18,10 +18,23 @@ final class SearchService implements P10Service {
                     "Find online users matched by a configured trust."),
             new ServiceCommandHelp.Command("SHOWCOMMANDS", "SHOWCOMMANDS", "List commands and descriptions."));
 
+    private static final List<ServiceCommandHelp.Command> PUBLIC_COMMANDS = COMMANDS.stream()
+            .filter(command -> !command.name().equals("TGROUP") && !command.name().equals("THASTRUST"))
+            .map(command -> command.name().equals("SEARCH")
+                    ? new ServiceCommandHelp.Command("SEARCH", "SEARCH NICK|CHANNEL [text]",
+                            "Search online nicks or visible channels.")
+                    : command)
+            .toList();
+
     private final TrustStore trustStore;
 
     SearchService(Database database) {
         trustStore = new TrustStore(database);
+    }
+
+    private static List<ServiceCommandHelp.Command> availableCommands(ServiceContext context, String numeric) {
+        P10User user = context.networkState().userByNumeric(numeric).orElse(null);
+        return user != null && user.modes().contains('o') ? COMMANDS : PUBLIC_COMMANDS;
     }
 
     @Override
@@ -34,14 +47,17 @@ final class SearchService implements P10Service {
         String command = parts[0].toUpperCase(Locale.ROOT);
         if (command.equals("HELP")) {
             if (parts.length == 2) {
-                ServiceCommandHelp.help(context, sourceNumeric, "SearchServ", COMMANDS, parts[1]);
+                ServiceCommandHelp.help(context, sourceNumeric, "SearchServ",
+                        availableCommands(context, sourceNumeric), parts[1]);
             } else {
-                ServiceCommandHelp.showCommands(context, sourceNumeric, "SearchServ", COMMANDS);
+                ServiceCommandHelp.showCommands(context, sourceNumeric, "SearchServ",
+                        availableCommands(context, sourceNumeric));
             }
             return;
         }
         if (command.equals("SHOWCOMMANDS")) {
-            ServiceCommandHelp.showCommands(context, sourceNumeric, "SearchServ", COMMANDS);
+            ServiceCommandHelp.showCommands(context, sourceNumeric, "SearchServ",
+                    availableCommands(context, sourceNumeric));
             return;
         }
         String kind;

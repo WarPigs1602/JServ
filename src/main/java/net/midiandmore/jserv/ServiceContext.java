@@ -51,6 +51,35 @@ public interface ServiceContext {
         throw new UnsupportedOperationException("Kicking users is not supported");
     }
 
+    /**
+     * Introduces an additional local user (fake or patrol client) and returns its numeric.
+     * Throws IllegalStateException while the link is not synchronized yet.
+     */
+    default String introduceUser(String nick, String ident, String host, String ipAddress, String realName,
+            String modes) {
+        throw new UnsupportedOperationException("Introducing users is not supported");
+    }
+
+    /** Makes a local user introduced through {@link #introduceUser} join a channel. */
+    default void joinChannelAs(String userNumeric, String channel) {
+        throw new UnsupportedOperationException("Joining channels as another user is not supported");
+    }
+
+    /** Disconnects a local user introduced through {@link #introduceUser}. */
+    default void quitUser(String userNumeric, String reason) {
+        throw new UnsupportedOperationException("Quitting users is not supported");
+    }
+
+    /** Makes a local user introduced through {@link #introduceUser} leave a channel. */
+    default void partChannelAs(String userNumeric, String channel, String reason) {
+        throw new UnsupportedOperationException("Leaving channels as another user is not supported");
+    }
+
+    /** Sends a notice from a local user introduced through {@link #introduceUser} to another user. */
+    default void noticeAs(String sourceNumeric, String targetNumeric, String message) {
+        throw new UnsupportedOperationException("Sending notices as another user is not supported");
+    }
+
     default void joinChannel(String channel) {
         throw new UnsupportedOperationException("Joining channels is not supported");
     }

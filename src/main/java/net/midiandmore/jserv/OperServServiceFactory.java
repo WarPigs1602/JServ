@@ -13,6 +13,6 @@ public final class OperServServiceFactory implements P10ServiceFactory {
 
     @Override
     public P10Service create(ServiceDefinition definition, Database database) {
-        return new OperServService(database);
+        return new OperServService(database, definition.options());
     }
 }

@@ -124,14 +124,19 @@ record AppConfig(
                 if (!enabled) {
                     continue;
                 }
+                String type = requiredString(service, "type");
+                boolean backend = Main.isInternalCommandBackend(type);
+                String nick = backend && !service.containsKey("nick")
+                        ? type : requiredString(service, "nick");
                 ServiceDefinition definition = new ServiceDefinition(
-                        requiredString(service, "type"),
-                        requiredString(service, "nick"),
-                        requiredString(service, "ident"),
-                        requiredString(service, "account"),
+                        type,
+                        nick,
+                        backend && !service.containsKey("ident") ? type : requiredString(service, "ident"),
+                        backend && !service.containsKey("account") ? type : requiredString(service, "account"),
                         requiredString(service, "description"),
                         serviceOptions(service));
-                if (!nicks.add(definition.nick().toLowerCase(Locale.ROOT))) {
+                if (!Main.isInternalCommandBackend(type)
+                        && !nicks.add(definition.nick().toLowerCase(Locale.ROOT))) {
                     throw new IllegalArgumentException("Duplicate service nick: " + definition.nick());
                 }
                 services.add(definition);
@@ -139,7 +144,10 @@ record AppConfig(
             if (services.isEmpty()) {
                 throw new IllegalArgumentException("At least one service must be enabled");
             }
-            if (services.size() > P10Link.MAX_SERVICES) {
+            long registeredServiceCount = services.stream()
+                    .filter(service -> !Main.isInternalCommandBackend(service.type()))
+                    .count();
+            if (registeredServiceCount > P10Link.MAX_SERVICES) {
                 throw new IllegalArgumentException("Too many enabled services for P10 user numerics");
             }
             List<ServiceDefinition> immutableServices = List.copyOf(services);
@@ -172,13 +180,36 @@ record AppConfig(
             rateLimit = api.getInt("rateLimitPerMinute");
         }
         Set<String> serviceNicks = new HashSet<>();
-        services.forEach(service -> serviceNicks.add(service.nick().toLowerCase(Locale.ROOT)));
-        Map<String, ApiConfig.CommandConfig> commands = apiCommands(api, serviceNicks);
-        Map<String, Set<String>> serviceFunctions = apiServiceFunctions(api, serviceNicks);
+        services.stream()
+                .filter(service -> !Main.isInternalCommandBackend(service.type()))
+                .forEach(service -> serviceNicks.add(service.nick().toLowerCase(Locale.ROOT)));
+        Map<String, String> serviceAliases = apiServiceAliases(services, serviceNicks);
+        Map<String, ApiConfig.CommandConfig> commands = apiCommands(api, serviceNicks, serviceAliases);
+        Map<String, Set<String>> serviceFunctions = apiServiceFunctions(api, serviceNicks, serviceAliases);
         return new ApiConfig(enabled, port, token, password, tls, rateLimit, commands, serviceFunctions);
     }
 
-    private static Map<String, ApiConfig.CommandConfig> apiCommands(JsonObject api, Set<String> serviceNicks) {
+    private static Map<String, String> apiServiceAliases(
+            List<ServiceDefinition> services, Set<String> serviceNicks) {
+        String operServNick = services.stream()
+                .filter(service -> "operserv".equalsIgnoreCase(service.type()))
+                .map(ServiceDefinition::nick)
+                .findFirst()
+                .orElse(null);
+        if (operServNick == null) {
+            return Map.of();
+        }
+        Map<String, String> aliases = new java.util.HashMap<>();
+        services.stream()
+                .filter(service -> Main.isInternalCommandBackend(service.type()))
+                .map(ServiceDefinition::nick)
+                .filter(nick -> !serviceNicks.contains(nick.toLowerCase(Locale.ROOT)))
+                .forEach(nick -> aliases.putIfAbsent(nick.toLowerCase(Locale.ROOT), operServNick));
+        return Map.copyOf(aliases);
+    }
+
+    private static Map<String, ApiConfig.CommandConfig> apiCommands(
+            JsonObject api, Set<String> serviceNicks, Map<String, String> serviceAliases) {
         Map<String, ApiConfig.CommandConfig> commands = new java.util.LinkedHashMap<>();
         if (!api.containsKey("commands")) {
             return commands;
@@ -188,8 +219,12 @@ record AppConfig(
             JsonObject command = requiredObject(configured, name);
             String source = command.containsKey("source")
                     ? requiredString(command, "source") : ApiConfig.CommandConfig.SERVER_SOURCE;
+            if (!ApiConfig.CommandConfig.SERVER_SOURCE.equalsIgnoreCase(source)) {
+                String sourceKey = source.toLowerCase(Locale.ROOT);
+                source = serviceNicks.contains(sourceKey) ? source : serviceAliases.get(sourceKey);
+            }
             if (!ApiConfig.CommandConfig.SERVER_SOURCE.equalsIgnoreCase(source)
-                    && !serviceNicks.contains(source.toLowerCase(Locale.ROOT))) {
+                    && (source == null || !serviceNicks.contains(source.toLowerCase(Locale.ROOT)))) {
                 throw new IllegalArgumentException("api.commands." + name
                         + ".source must be \"server\" or an enabled service nick");
             }
@@ -220,20 +255,23 @@ record AppConfig(
         return commands;
     }
 
-    private static Map<String, Set<String>> apiServiceFunctions(JsonObject api, Set<String> serviceNicks) {
+    private static Map<String, Set<String>> apiServiceFunctions(
+            JsonObject api, Set<String> serviceNicks, Map<String, String> serviceAliases) {
         Map<String, Set<String>> result = new java.util.LinkedHashMap<>();
         if (!api.containsKey("services")) {
             return result;
         }
         JsonObject configured = requiredObject(api, "services");
         for (String nick : configured.keySet()) {
-            if (!serviceNicks.contains(nick.toLowerCase(Locale.ROOT))) {
+            String nickKey = nick.toLowerCase(Locale.ROOT);
+            String targetNick = serviceNicks.contains(nickKey) ? nickKey : serviceAliases.get(nickKey);
+            if (targetNick == null) {
                 throw new IllegalArgumentException("api.services." + nick + " is not an enabled service");
             }
             if (!(configured.get(nick) instanceof JsonArray names)) {
                 throw new IllegalArgumentException("api.services." + nick + " must be an array of function names");
             }
-            Set<String> functions = new HashSet<>();
+            Set<String> functions = new HashSet<>(result.getOrDefault(targetNick, Set.of()));
             for (JsonValue name : names) {
                 if (!(name instanceof jakarta.json.JsonString string)
                         || !(string.getString().equals(ApiConfig.ALL_FUNCTIONS)
@@ -243,7 +281,7 @@ record AppConfig(
                 }
                 functions.add(string.getString());
             }
-            result.put(nick.toLowerCase(Locale.ROOT), Set.copyOf(functions));
+            result.put(targetNick, Set.copyOf(functions));
         }
         return result;
     }

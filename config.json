@@ -31,7 +31,7 @@
       }
     },
     "services": {
-      "I": ["info", "message", "notice"]
+      "O": ["info", "message", "notice"]
     }
   },
   "database": {
@@ -52,17 +52,11 @@
   "services": [
     {
       "type": "info",
-      "nick": "I",
-      "ident": "infoserv",
-      "account": "I",
       "description": "JServ information service",
       "enabled": true
     },
     {
       "type": "echo",
-      "nick": "E",
-      "ident": "echoserv",
-      "account": "E",
       "description": "JServ example echo service",
       "enabled": true
     },
@@ -72,7 +66,7 @@
       "ident": "chanserv",
       "account": "M",
       "description": "Channel registration and access service",
-      "extendedModes": "false",
+      "extendedModes": false,
       "authUrl": "https://www.example.com/jserv/auth.php",
       "authSecret": "replace-with-random-secret-min-32-chars",
       "authTtlMinutes": 60,
@@ -104,8 +98,8 @@
       "badwordsFile": "badwords-spamscan.json",
       "glineBadwordsFile": "badwords-gline.json",
       "charsFile": "chars.txt",
-      "glineDuration": "86400",
-      "dnsbl": "true",
+      "glineDuration": 86400,
+      "dnsbl": true,
       "enabled": false
     },
     {
@@ -135,40 +129,28 @@
     },
     {
       "type": "chanfix",
-      "nick": "F",
-      "ident": "chanfix",
-      "account": "F",
       "description": "Channel operator history and recovery",
-      "minimumScoreSeconds": "300",
+      "minimumScoreSeconds": 300,
       "enabled": true
     },
     {
       "type": "nickhistory",
-      "nick": "W",
-      "ident": "nickhistory",
-      "account": "W",
       "description": "Nickname history service",
-      "retentionDays": "90",
+      "retentionDays": 90,
       "enabled": true
     },
     {
       "type": "search",
-      "nick": "X",
-      "ident": "searchserv",
-      "account": "X",
       "description": "Online nickname and channel search",
       "enabled": true
     },
     {
       "type": "trusts",
-      "nick": "TrustServ",
-      "ident": "trustserv",
-      "account": "TrustServ",
       "description": "Newserv-compatible IP/CIDR trust policy",
       "role": "standalone",
       "policyEnabled": false,
       "policyBindAddress": "127.0.0.1",
-      "policyPort": "5776",
+      "policyPort": 5776,
       "policyServer.iauth.example.net": "replace-with-iauth-shared-secret",
       "enforcePolicyAuth": false,
       "enforcePolicyIrc": false,
@@ -178,12 +160,38 @@
     },
     {
       "type": "a4stats",
-      "nick": "StatsServ",
-      "ident": "a4stats",
-      "account": "StatsServ",
+      "nick": "D",
+      "ident": "stats",
+      "account": "D",
       "description": "Optional channel activity statistics",
       "channelServiceNick": "M",
       "foulWords": "",
+      "enabled": false
+    },
+    {
+      "type": "proxyscan",
+      "nick": "P",
+      "ident": "proxyscan",
+      "account": "P",
+      "description": "Open proxy scanner",
+      "ipv4": "",
+      "ipv6": "",
+      "port": 9999,
+      "maxscans": 200,
+      "rescaninterval": 3600,
+      "glineDuration": 43200,
+      "enabled": false
+    },
+    {
+      "type": "trojanscan",
+      "nick": "T",
+      "ident": "trojanscan",
+      "account": "T",
+      "description": "Trojan and worm scanner",
+      "reportChannel": "#trojanscan",
+      "minchansize": 150,
+      "maxchans": 750,
+      "cycletime": 16000,
       "enabled": false
     }
   ]

@@ -95,7 +95,7 @@ record AppConfig(
             String password = requiredString(connection, "password");
             String serverName = requiredString(connection, "serverName");
             String description = requiredString(connection, "description");
-            String numeric = requiredString(connection, "numeric").toUpperCase(Locale.ROOT);
+            String numeric = requiredString(connection, "numeric");
             String ident = requiredString(connection, "ident");
             String account = requiredString(connection, "account");
             String serviceChannel = optionalString(root, "serviceChannel", "#twilightzone");
@@ -104,7 +104,7 @@ record AppConfig(
             requireToken(serverName, "connection.serverName");
             requireToken(ident, "connection.ident");
             requireToken(account, "connection.account");
-            if (!numeric.matches("[A-Z0-9]{2}")) {
+            if (!P10Numeric.isServerNumeric(numeric)) {
                 throw new IllegalArgumentException("connection.numeric must contain exactly two P10 characters");
             }
 

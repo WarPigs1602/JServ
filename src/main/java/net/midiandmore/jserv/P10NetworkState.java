@@ -605,7 +605,7 @@ public final class P10NetworkState {
                 continue;
             }
             String numeric = entry.substring(0, 5);
-            if (!numeric.matches("[A-Z0-9]{5}")) {
+            if (!P10Numeric.isUserNumeric(numeric)) {
                 continue;
             }
             channel.memberNumerics.add(numeric);

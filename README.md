@@ -141,7 +141,7 @@ and ChanServ enabled:
 | `connection.host`, `connection.port` | P10 uplink address and port |
 | `connection.password` | P10 link password |
 | `connection.serverName`, `connection.description` | Local server identity |
-| `connection.numeric` | Two-character P10 server numeric (`A-Z` or `0-9`) |
+| `connection.numeric` | Case-sensitive two-character P10 server numeric (`A-Z`, `a-z`, `0-9`, `[` or `]`) |
 | `connection.ident`, `connection.account` | Identity fields for the local server user |
 | `serviceChannel` | Channel eligible service users join together in the local P10 burst; defaults to `#twilightzone` when omitted or empty |
 | `services` | Service users and internal command backends; at least one must be enabled |

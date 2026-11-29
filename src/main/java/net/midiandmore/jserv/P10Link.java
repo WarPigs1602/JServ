@@ -1,5 +1,8 @@
 package net.midiandmore.jserv;
 
+import static net.midiandmore.jserv.P10Numeric.isServerNumeric;
+import static net.midiandmore.jserv.P10Numeric.isUserNumeric;
+
 import com.google.re2j.Pattern;
 import jakarta.json.Json;
 import jakarta.json.JsonArrayBuilder;
@@ -609,7 +612,7 @@ final class P10Link {
             return;
         }
         String numeric = parameters.get(5).substring(0, 2);
-        if (!numeric.matches("[A-Z0-9]{2}")) {
+        if (!isServerNumeric(numeric)) {
             return;
         }
         String parentNumeric = isServerNumeric(message.prefix()) ? message.prefix() : config.numeric();
@@ -1578,14 +1581,6 @@ final class P10Link {
 
     private static String parameter(Message message, int index) {
         return message.parameters().size() > index ? message.parameters().get(index) : "";
-    }
-
-    private static boolean isUserNumeric(String value) {
-        return value != null && value.matches("[A-Z0-9]{5}");
-    }
-
-    private static boolean isServerNumeric(String value) {
-        return value != null && value.matches("[A-Z0-9]{2}");
     }
 
     private Message parse(String line) {

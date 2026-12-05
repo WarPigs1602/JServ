@@ -33,6 +33,11 @@ final class P10Link {
     static final int MAX_SERVICES = 36 * 36 * 36;
     private static final Logger LOG = Logger.getLogger(P10Link.class.getName());
     private static final String P10_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    private static final Set<String> MESSAGE_COMMANDS = Set.of("P", "O", "PRIVMSG", "NOTICE");
+    private static final Set<String> CREDENTIAL_COMMANDS = Set.of(
+            "AUTH", "LOGIN", "IDENTIFY", "NEWPASS", "HELLO", "CONFIRMPASSWORD");
+    private static final Set<String> SENSITIVE_COMMANDS = Set.of(
+            "AUTH", "LOGIN", "IDENTIFY", "NEWPASS", "HELLO", "CONFIRMPASSWORD", "PASS", "OPER");
 
     record ServiceBinding(ServiceDefinition definition, String numeric, P10Service service) {
     }
@@ -1144,8 +1149,17 @@ final class P10Link {
                 .map(P10User::nick)
                 .orElse(message.prefix());
         for (String target : targets.split(",")) {
-            ServiceBinding service = notice ? null : servicesByNumeric.get(target);
+            ServiceBinding service = notice ? null : serviceForTarget(target);
             if (service != null) {
+                if (!target.contains("@") && isCredentialCommand(text)) {
+                    try {
+                        context(service).reply(message.prefix(), "For your security, send this command to "
+                                + service.definition().nick() + "@" + config.serverName() + ".");
+                    } catch (RuntimeException ex) {
+                        LOG.log(Level.WARNING, "Could not reject a credential command sent by numeric", ex);
+                    }
+                    continue;
+                }
                 try {
                     service.service().onMessage(context(service), message.prefix(), sourceNick, text);
                 } catch (RuntimeException ex) {
@@ -1158,6 +1172,27 @@ final class P10Link {
                 notifyEvent(new P10Event.MessageReceived(message.prefix(), sourceNick, target, text, notice));
             }
         }
+    }
+
+    private static boolean isCredentialCommand(String text) {
+        int space = text.indexOf(' ');
+        return CREDENTIAL_COMMANDS.contains((space < 0 ? text : text.substring(0, space)).toUpperCase(Locale.ROOT));
+    }
+
+    /** Resolves a service by numeric or by the P10 "nick@server" form addressed to this server. */
+    private ServiceBinding serviceForTarget(String target) {
+        ServiceBinding byNumeric = servicesByNumeric.get(target);
+        if (byNumeric != null) {
+            return byNumeric;
+        }
+        int at = target.indexOf('@');
+        if (at <= 0 || !target.substring(at + 1).equalsIgnoreCase(config.serverName())) {
+            return null;
+        }
+        String nick = target.substring(0, at);
+        return services.stream()
+                .filter(binding -> binding.definition().nick().equalsIgnoreCase(nick))
+                .findFirst().orElse(null);
     }
 
     private ServiceContext context(ServiceBinding service) {
@@ -1588,6 +1623,16 @@ final class P10Link {
         if (value.isEmpty()) {
             return null;
         }
+        if (value.startsWith("@")) {
+            int tagsEnd = value.indexOf(' ');
+            if (tagsEnd < 0) {
+                return null;
+            }
+            value = value.substring(tagsEnd + 1).trim();
+            if (value.isEmpty()) {
+                return null;
+            }
+        }
         int trailingStart = value.indexOf(" :");
         String trailing = null;
         if (trailingStart >= 0) {
@@ -1663,6 +1708,28 @@ final class P10Link {
                 return String.join(" ", java.util.Arrays.copyOfRange(tokens, 0, index + 1)) + " <redacted>";
             }
         }
-        return line;
+        return redactMessage(line, tokens);
+    }
+
+    /** Hides the arguments of password-bearing commands in messages such as "ABAAA P chanserv@host :AUTH user pw". */
+    private static String redactMessage(String line, String[] tokens) {
+        boolean isMessage = false;
+        for (int index = 0; index < tokens.length && index < 2; index++) {
+            isMessage |= MESSAGE_COMMANDS.contains(tokens[index].toUpperCase(Locale.ROOT));
+        }
+        if (!isMessage || tokens.length < 3) {
+            return line;
+        }
+        int trailingStart = line.indexOf(" :");
+        if (trailingStart < 0) {
+            return line;
+        }
+        String text = line.substring(trailingStart + 2);
+        int space = text.indexOf(' ');
+        String word = space < 0 ? text : text.substring(0, space);
+        if (space < 0 || !SENSITIVE_COMMANDS.contains(word.toUpperCase(Locale.ROOT))) {
+            return line;
+        }
+        return line.substring(0, trailingStart + 2) + word + " <redacted>";
     }
 }
